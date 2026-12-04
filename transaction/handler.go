@@ -155,11 +155,11 @@ func (psh *PerunScriptHandler) buildOpenTransaction(builder collector.Transactio
 	if err != nil {
 		return false, err
 	}
-	if balance >= psh.pflsMinCapacity || balance == 0 {
-		paymentOutput := psh.mkPaymentOutput(fundsLockScript, balance)
-		builder.AddOutput(paymentOutput, nil)
-	} else {
+	if balance != 0 && balance < psh.pflsMinCapacity {
 		return false, fmt.Errorf("balance %d is less than minimum capacity of the pfls %d", balance, psh.pflsMinCapacity)
+	}
+	if balance != 0 {
+		builder.AddOutput(psh.mkPaymentOutput(fundsLockScript, balance), nil)
 	}
 
 	err = psh.AddAssetsToOutputs(builder, openInfo.State, partyIndex, fundsLockScript, 0)
@@ -382,11 +382,11 @@ func (psh *PerunScriptHandler) buildFundTransaction(builder collector.Transactio
 	if err != nil {
 		return false, err
 	}
-	if balance >= psh.pflsMinCapacity || balance == 0 {
-		paymentOutput := psh.mkPaymentOutput(fundsLockScript, balance)
-		builder.AddOutput(paymentOutput, nil)
-	} else {
+	if balance != 0 && balance < psh.pflsMinCapacity {
 		return false, fmt.Errorf("party balance %d is less than minimum capacity of the pfls %d", balance, psh.pflsMinCapacity)
+	}
+	if balance != 0 {
+		builder.AddOutput(psh.mkPaymentOutput(fundsLockScript, balance), nil)
 	}
 
 	err = psh.AddAssetsToOutputs(builder, fundInfo.State, partyIndex, fundsLockScript, 0)
