@@ -16,6 +16,7 @@ import (
 	"github.com/nervosnetwork/ckb-sdk-go/v2/types"
 	"perun.network/perun-ckb-backend/backend"
 	molecule2 "perun.network/perun-ckb-backend/encoding/molecule"
+	"perun.network/perun-ckb-backend/xudt"
 )
 
 var zeroHash types.Hash = types.Hash{}
@@ -47,6 +48,7 @@ type PerunTransactionBuilder struct {
 	iterators map[types.Hash]collector.CellIterator
 	// knownUDTs is a set of all UDTs that are known to the builder.
 	knownUDTs map[types.Hash]types.Script
+	xudts     map[types.Hash]xudt.Config
 
 	scriptGroups []*ckbtransaction.ScriptGroup
 	// scriptGroupmap maps the hash of a script to the index within the
@@ -108,6 +110,10 @@ func NewPerunTransactionBuilderWithDeployment(
 	changeAddress address.Address,
 	omni bool,
 ) (*PerunTransactionBuilder, error) {
+	scripts, err := deployment.TokenScripts()
+	if err != nil {
+		return nil, err
+	}
 	log.Println("Creating PerunTransactionBuilder with omni?", omni)
 	psh := NewPerunScriptHandlerWithDeployment(deployment)
 	var simpleBuilder *builder.SimpleTransactionBuilder
@@ -121,14 +127,15 @@ func NewPerunTransactionBuilderWithDeployment(
 	}
 
 	udtChangeCellIndices := make(map[types.Hash]int)
-	for hash := range deployment.SUDTs {
+	for hash := range scripts {
 		udtChangeCellIndices[hash] = -1
 	}
 	b := &PerunTransactionBuilder{
 		SimpleTransactionBuilder: simpleBuilder,
 		psh:                      psh,
 		iterators:                iterators,
-		knownUDTs:                deployment.SUDTs,
+		knownUDTs:                scripts,
+		xudts:                    deployment.XUDTs,
 		ckbChangeCellIndex:       -1,
 		udtChangeCellIndices:     udtChangeCellIndices,
 		cl:                       client,
@@ -252,6 +259,9 @@ func (ptb *PerunTransactionBuilder) Build(contexts ...interface{}) (*ckbtransact
 		}
 		seen[*input.PreviousOutput] = true
 	}
+	if err := ptb.prepareXUDTOutputs(); err != nil {
+		return nil, err
+	}
 	// Initialize all required script groups that we expect when building
 	// transactions for Perun channels.
 	if err := ptb.InitializeScriptGroups(); err != nil {
@@ -290,6 +300,9 @@ func (ptb *PerunTransactionBuilder) Build(contexts ...interface{}) (*ckbtransact
 		return nil, fmt.Errorf("processing inputs: %w", err)
 	}
 
+	if err := ptb.prepareXUDTWitnesses(); err != nil {
+		return nil, err
+	}
 	if err := ptb.HandleCKBFee(); err != nil {
 		return nil, fmt.Errorf("handling CKB fee: %w", err)
 	}
@@ -656,6 +669,10 @@ func (ptb *PerunTransactionBuilder) addOrUpdateUDTChangeCell(assetHash types.Has
 	}
 	outputCell.Type = &udtScript
 
+	data, err = ptb.xudtOutputData(outputCell, data)
+	if err != nil {
+		return err
+	}
 	outputCell.Capacity = outputCell.OccupiedCapacity(data)
 
 	ptb.Outputs = append(ptb.Outputs, outputCell)
@@ -752,6 +769,9 @@ func (ptb *PerunTransactionBuilder) addInputsForFunding(iter collector.CellItera
 			(assetHash != zeroHash && (input.Output.Type == nil || input.Output.Type.Hash() != assetHash)) {
 			return *funded, fmt.Errorf("iterator returned a cell for a different asset")
 		}
+		if err := ptb.validateXUDTInput(input.Output, input.OutputData); err != nil {
+			return *funded, err
+		}
 		if err := funded.AddValuesFromOutput(input.Output, input.OutputData); err != nil {
 			return *funded, err
 		}
@@ -819,6 +839,9 @@ func (ptb *PerunTransactionBuilder) resolveInputCell(input *types.CellInput) (*t
 	}
 	if cell == nil || cell.Status != "live" || cell.Cell == nil || cell.Cell.Output == nil || cell.Cell.Data == nil {
 		return nil, nil, fmt.Errorf("input cell is not live or has no data")
+	}
+	if err := ptb.validateXUDTInput(cell.Cell.Output, cell.Cell.Data.Content); err != nil {
+		return nil, nil, err
 	}
 	return cell.Cell.Output, cell.Cell.Data.Content, nil
 }
